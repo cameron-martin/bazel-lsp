@@ -2,7 +2,10 @@ use std::sync::LazyLock;
 
 pub use build_proto::blaze_query::*;
 pub use builtin_proto::builtin::*;
-use htmd::{element_handler::Handlers, Element, HtmlToMarkdown};
+use htmd::{
+    element_handler::{Context, Handlers},
+    Element, HtmlToMarkdown,
+};
 use starlark::{
     docs::{DocFunction, DocMember, DocParam, DocParams, DocProperty, DocString},
     typing::Ty,
@@ -51,41 +54,38 @@ pub static MISSING_GLOBALS: &'static [&'static str] = &[
 
 static HTML_CONVERTER: LazyLock<htmd::HtmlToMarkdown> = LazyLock::new(|| {
     HtmlToMarkdown::builder()
-        .add_handler(vec!["pre"], |handlers: &dyn Handlers, element: Element| {
-            let content = handlers.walk_children(element.node);
-            for attr in element.attrs {
-                if &attr.name.local == "class" && attr.value.to_string() == "language-python" {
-                    return Some(format!("\n```python\n{}\n```\n", content.content).into());
-                }
+        .add_handler(vec!["pre"], |handlers: &dyn Handlers, element: &Element| {
+            let context = Context {
+                literal: true,
+                ..element.context
+            };
+            let content = handlers.walk_children(element.node, context);
+            if element.node.attr("class").as_deref() == Some("language-python") {
+                return Some(format!("\n```python\n{}\n```\n", content.content).into());
             }
             Some(content)
         })
-        .add_handler(vec!["a"], |handlers: &dyn Handlers, element: Element| {
-            let content = handlers.walk_children(element.node);
-            for attr in element.attrs {
-                if &attr.name.local == "href" {
-                    // For local links, just remove link altogether.
-                    if attr.value.starts_with("#") {
-                        return Some(content);
-                    }
-
-                    // For relative links, guess the page it points to.
-                    let link = if attr.value.starts_with("/") {
-                        format!("https://bazel.build{}", attr.value.to_string())
-                    } else if attr.value.starts_with("../") {
-                        format!(
-                            "https://bazel.build/rules/lib/{}",
-                            attr.value.strip_prefix("../").unwrap()
-                        )
-                    } else {
-                        // For absolute links, just use the link.
-                        attr.value.to_string()
-                    };
-
-                    return Some(format!("[{}]({})", content.content, link).into());
-                }
+        .add_handler(vec!["a"], |handlers: &dyn Handlers, element: &Element| {
+            let content = handlers.walk_children(element.node, element.context);
+            let Some(href) = element.node.attr("href") else {
+                return Some(content);
+            };
+            // For local links, just remove link altogether.
+            if href.starts_with('#') {
+                return Some(content);
             }
-            Some(content)
+
+            // For relative links, guess the page it points to.
+            let link = if href.starts_with('/') {
+                format!("https://bazel.build{href}")
+            } else if let Some(path) = href.strip_prefix("../") {
+                format!("https://bazel.build/rules/lib/{path}")
+            } else {
+                // For absolute links, just use the link.
+                href.to_string()
+            };
+
+            Some(format!("[{}]({link})", content.content).into())
         })
         .build()
 });
